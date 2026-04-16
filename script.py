@@ -19,7 +19,7 @@ from prompt_templates import (
 
 load_dotenv()
 
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+OPENAI_API_KEY = st.secrets.get("OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY")
 
 
 # ─── LLM helpers ─────────────────────────────────────────────────────────────
