@@ -1,4 +1,6 @@
 import os
+import json
+import datetime
 import streamlit as st
 from dotenv import load_dotenv
 
@@ -6,12 +8,32 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.output_parsers import StrOutputParser
 from langchain_openai import ChatOpenAI
 
-from prompt_templates import SYSTEM_PROMPT, PRELEARNING_PROMPT, SCRIPT_GENERATION, VALIDATION_PROMPT, \
-    GENERATE_PHRASES_PROMPT
+from prompt_templates import (
+    SYSTEM_PROMPT,
+    PRELEARNING_PROMPT,
+    SCRIPT_GENERATION,
+    VALIDATION_PROMPT,
+    GENERATE_PHRASES_PROMPT,
+    GENERATE_SITUATION_PROMPT,
+)
 
 load_dotenv()
 
-OPENAI_API_KEY = st.secrets.get("OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+
+
+# ─── LLM helpers ─────────────────────────────────────────────────────────────
+
+def generate_situation(topic: str, level: str) -> str:
+    """Generate a realistic situation description from a broad topic + level."""
+    llm = ChatOpenAI(model="gpt-4.1-mini", temperature=0.8)
+    prompt = ChatPromptTemplate.from_messages([
+        ("system", GENERATE_SITUATION_PROMPT),
+        ("user", "Generate the situation now.")
+    ])
+    chain = prompt | llm | StrOutputParser()
+    return chain.invoke({"topic": topic, "level": level}).strip()
+
 
 def generate_phrases_from_situation(situation: str, level: str) -> str:
     """Calls LLM to auto-generate pre-learning phrases based on situation + level."""
@@ -96,20 +118,66 @@ def update_scenario_with_user_input(user_input):
     st.session_state.messages.append({"role": "assistant", "content": updated_script})
 
 
+# ─── State ───────────────────────────────────────────────────────────────────
+
 def init_state():
     defaults = {
         "messages": [],
         "config": None,
         "scenario": None,
         "generated": False,
+        # phrases
         "phrases_mode": "manual",
         "ai_phrases": "",
         "phrases_gen_count": 0,
+        # situation
+        "situation_mode": "manual",
+        "ai_situation": "",
+        "situation_gen_count": 0,
+        # log
+        "scenario_log": [],   # list of dicts: {timestamp, config, script}
     }
     for key, val in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = val
 
+
+# ─── Log helpers ─────────────────────────────────────────────────────────────
+
+def log_scenario(cfg: dict, script: str):
+    entry = {
+        "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "config": {k: v for k, v in cfg.items() if k != "prelearning_script"},
+        "prelearning_script": cfg.get("prelearning_script", ""),
+        "script": script,
+    }
+    st.session_state.scenario_log.append(entry)
+
+
+def build_log_text() -> str:
+    lines = []
+    for i, entry in enumerate(st.session_state.scenario_log, 1):
+        cfg = entry["config"]
+        lines.append("=" * 70)
+        lines.append(f"SCENARIO #{i}  —  {entry['timestamp']}")
+        lines.append("=" * 70)
+        lines.append(f"Situation : {cfg.get('situation', '')}")
+        lines.append(f"Level     : {cfg.get('level', '')}")
+        lines.append(f"Phrases   : {cfg.get('prelearning_words', '')}")
+        lines.append(f"MCQ       : {cfg.get('total_mcq', 0)}")
+        lines.append(f"Yes/No    : {cfg.get('total_yes_no', 0)}")
+        lines.append(f"Open      : {cfg.get('total_open_responses', 0)}")
+        lines.append("")
+        lines.append("── Pre-learning ──")
+        lines.append(entry.get("prelearning_script", ""))
+        lines.append("")
+        lines.append("── Script ──")
+        lines.append(entry["script"])
+        lines.append("")
+    return "\n".join(lines)
+
+
+# ─── Generation ──────────────────────────────────────────────────────────────
 
 def run_generation():
     cfg = st.session_state.config
@@ -117,33 +185,82 @@ def run_generation():
     prelearning_result = generate_prelearning(cfg)
     print("Prelearning done")
     st.session_state.messages.append({"role": "assistant", "content": prelearning_result})
-    cfg = {
-        **cfg,
-        "prelearning_script": prelearning_result
-    }
+    cfg = {**cfg, "prelearning_script": prelearning_result}
+
     raw_script = generate_script(cfg)
     print("Script generation done")
     st.session_state.messages.append({"role": "assistant", "content": raw_script})
+
     validated_script = validate_script(raw_script, cfg)
     print("Script validation done")
+
     st.session_state.scenario = {"script": validated_script, "config": cfg}
     st.session_state.messages.append({"role": "assistant", "content": validated_script})
     st.session_state.generated = True
 
+    # ── save to log ──
+    log_scenario(cfg, validated_script)
+
+
+# ─── Main ────────────────────────────────────────────────────────────────────
 
 def main():
     st.title("Script Generator")
     init_state()
 
     st.sidebar.header("Setup")
-    situation = st.sidebar.text_input("Situation")
+
+    # ── Level (one selector for everything) ──────────────────────────────────
     level = st.sidebar.selectbox("English Level", ["Beginner", "Intermediate", "Advanced"])
+
+    # ── Situation ────────────────────────────────────────────────────────────
+    st.sidebar.subheader("Situation")
+
+    sit_mode = st.sidebar.radio(
+        "How do you want to provide the situation?",
+        options=["Enter manually", "Generate with AI"],
+        index=0 if st.session_state.situation_mode == "manual" else 1,
+        horizontal=True,
+        key="sit_mode_radio",
+    )
+    st.session_state.situation_mode = "manual" if sit_mode == "Enter manually" else "ai"
+
+    if st.session_state.situation_mode == "manual":
+        situation = st.sidebar.text_input("Situation", key="situation_manual")
+    else:
+        topic = st.sidebar.text_input(
+            "Topic / theme (e.g. 'job interview', 'hotel check-in')",
+            placeholder="Optional — leave blank for a random topic",
+            key="situation_topic",
+        )
+        if not topic.strip():
+            st.sidebar.caption("💡 No topic entered — AI will pick a random everyday English situation.")
+
+        if st.sidebar.button(
+            "🔄 Generate Situation",
+            use_container_width=True,
+            key="gen_sit_btn",
+        ):
+            with st.sidebar.status("Generating situation…", expanded=False):
+                st.session_state.ai_situation = generate_situation(topic.strip(), level)
+                st.session_state.situation_gen_count += 1
+
+        situation = st.sidebar.text_area(
+            "Generated Situation (editable)",
+            value=st.session_state.ai_situation,
+            placeholder="Situation will appear here after generation…",
+            height=100,
+            key=f"ai_sit_editor_{st.session_state.situation_gen_count}",
+        )
+        st.session_state.ai_situation = situation
 
     num_mcq = st.sidebar.number_input("Number of Multiple Choice Questions", min_value=0, step=1)
     num_yes_no = st.sidebar.number_input("Number of Yes/No Questions", min_value=0, step=1)
     num_open_responses = st.sidebar.number_input("Number of Single Response Questions", min_value=0, step=1)
 
     st.sidebar.divider()
+
+    # ── Pre-Learning Phrases ──────────────────────────────────────────────────
     st.sidebar.subheader("Pre-Learning Phrases")
 
     phrases_mode = st.sidebar.radio(
@@ -160,7 +277,6 @@ def main():
             placeholder="One phrase per line…",
             height=140,
         )
-
     else:
         manual_phrases = ""
 
@@ -207,8 +323,32 @@ def main():
             "level": level,
         }
         st.session_state.messages = []
-        run_generation()
+        with st.spinner("Generating script… This may take a moment ⏳"):
+            run_generation()
 
+    # ── Scenario Log ──────────────────────────────────────────────────────────
+    if st.session_state.scenario_log:
+        st.sidebar.divider()
+        st.sidebar.subheader(f"📋 Scenario Log ({len(st.session_state.scenario_log)})")
+
+        log_text = build_log_text()
+        st.sidebar.download_button(
+            label="⬇️ Download All Scenarios (.txt)",
+            data=log_text,
+            file_name=f"scenario_log_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt",
+            mime="text/plain",
+            use_container_width=True,
+        )
+
+        with st.sidebar.expander("View log entries"):
+            for i, entry in enumerate(reversed(st.session_state.scenario_log), 1):
+                cfg = entry["config"]
+                st.markdown(
+                    f"**#{len(st.session_state.scenario_log) - i + 1}** · {entry['timestamp']}  \n"
+                    f"_{cfg.get('situation', '')}_ · {cfg.get('level', '')}"
+                )
+
+    # ── Chat ──────────────────────────────────────────────────────────────────
     for msg in st.session_state.messages:
         with st.chat_message(msg["role"]):
             st.markdown(msg["content"])

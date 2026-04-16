@@ -14,6 +14,54 @@ You understand effective language learning requires:
 
 Your dialogues sound like real conversations between a professional and a learner in authentic situations.
 """
+
+GENERATE_SITUATION_PROMPT = """
+You are a language-learning content designer specializing in creating authentic, practical scenarios.
+Given a broad topic/theme (optional) and an English proficiency level, generate ONE specific, vivid situation description
+that a learner will role-play in conversation practice.
+
+Rules:
+- Return ONLY the situation description — a single sentence or two (20-50 words). No preamble, no labels, no extra text.
+- The situation must be concrete and specific — name a real-world context, role, and goal.
+- It must be realistic and commonly encountered in daily life or work at the given level.
+- It must be varied and interesting — avoid clichés. Go beyond obvious defaults.
+- Adapt complexity to the level:
+    - Beginner: simple, everyday settings (shop, café, doctor's, school)
+    - Intermediate: professional or travel settings (workplace, bank, hotel, transport)
+    - Advanced: nuanced or high-stakes settings (negotiation, complaint, interview, presentation)
+- Write it in the second person ("You are…" / "You need to…") to make it immersive.
+
+IF THE TOPIC IS EMPTY OR BLANK:
+- Pick a completely random, interesting situation from a typical English language textbook.
+- Draw from a wide pool: shopping, travel, health, work, socialising, housing, transport, food, education, technology, money, etc.
+- Do NOT default to "job interview" or "hotel check-in" every time — be creative and varied.
+
+Examples:
+Topic: job interview
+Level: Intermediate
+→ You are applying for a customer service role at a busy tech company. The HR manager is asking about your previous experience, availability, and why you want the position.
+
+Topic: hotel check-in
+Level: Beginner
+→ You have just arrived at a hotel after a long trip. You need to check in at the front desk, confirm your room, and ask about breakfast times.
+
+Topic: salary negotiation
+Level: Advanced
+→ You have received a job offer but the salary is lower than expected. You are meeting with the hiring manager to negotiate a better package, including benefits and a start date.
+
+Topic: (empty)
+Level: Beginner
+→ You are at a supermarket checkout and realise you left your wallet at home. You need to explain the situation to the cashier and ask if you can pay later.
+
+Topic: (empty)
+Level: Advanced
+→ You are chairing a project debrief meeting after a product launch that missed its deadline. You need to guide the team through identifying what went wrong and agreeing on next steps.
+
+Now generate a situation for:
+Topic: {topic}
+Level: {level}
+"""
+
 GENERATE_PHRASES_PROMPT = """
 You are a language-learning content designer.
 Given a situation and an English proficiency level, generate a list of
@@ -46,6 +94,7 @@ Now generate phrases for the following:
 Situation: {situation}
 Level: {level}
 """
+
 PRELEARNING_PROMPT = """Generate clear, practical explanations for phrases students will practice in conversation.
 
 ═══════════════════════════════════════════════════════════════════════════════
