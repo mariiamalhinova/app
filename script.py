@@ -25,7 +25,6 @@ OPENAI_API_KEY = st.secrets.get("OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY")
 # ─── LLM helpers ─────────────────────────────────────────────────────────────
 
 def generate_situation(topic: str, level: str) -> str:
-    """Generate a realistic situation description from a broad topic + level."""
     llm = ChatOpenAI(model="gpt-4.1-mini", temperature=0.8)
     prompt = ChatPromptTemplate.from_messages([
         ("system", GENERATE_SITUATION_PROMPT),
@@ -36,7 +35,6 @@ def generate_situation(topic: str, level: str) -> str:
 
 
 def generate_phrases_from_situation(situation: str, level: str) -> str:
-    """Calls LLM to auto-generate pre-learning phrases based on situation + level."""
     llm = ChatOpenAI(model="gpt-4.1-mini", temperature=0.7)
     prompt = ChatPromptTemplate.from_messages([
         ("system", GENERATE_PHRASES_PROMPT),
@@ -126,16 +124,13 @@ def init_state():
         "config": None,
         "scenario": None,
         "generated": False,
-        # phrases
         "phrases_mode": "manual",
         "ai_phrases": "",
         "phrases_gen_count": 0,
-        # situation
         "situation_mode": "manual",
         "ai_situation": "",
         "situation_gen_count": 0,
-        # log
-        "scenario_log": [],   # list of dicts: {timestamp, config, script}
+        "scenario_log": [],
     }
     for key, val in defaults.items():
         if key not in st.session_state:
@@ -198,7 +193,6 @@ def run_generation():
     st.session_state.messages.append({"role": "assistant", "content": validated_script})
     st.session_state.generated = True
 
-    # ── save to log ──
     log_scenario(cfg, validated_script)
 
 
@@ -213,11 +207,47 @@ def main():
     # ── Level (one selector for everything) ──────────────────────────────────
     level = st.sidebar.selectbox("English Level", ["Beginner", "Intermediate", "Advanced"])
 
-    # ── Situation ────────────────────────────────────────────────────────────
-    st.sidebar.subheader("Situation")
+    # ── Quick Generate ────────────────────────────────────────────────────────
+    st.sidebar.divider()
+    st.sidebar.subheader("⚡ Quick Generate")
+    st.sidebar.caption(
+        "One click — AI auto-generates the situation, phrases, and a full script "
+        "with **3 MCQ + 3 Yes/No + 3 Open Response** questions. "
+        "Optionally enter a topic below, or leave blank for a random one."
+    )
+    quick_topic = st.sidebar.text_input(
+        "Topic (optional)",
+        placeholder="e.g. 'renting a flat', 'pharmacy visit' — or leave blank",
+        key="quick_topic",
+    )
+    if st.sidebar.button("⚡ Quick Generate Everything", use_container_width=True, type="primary"):
+        with st.spinner("Auto-generating everything… ⏳"):
+            auto_situation = generate_situation(quick_topic.strip(), level)
+            st.session_state.ai_situation = auto_situation
+            st.session_state.situation_gen_count += 1
 
+            auto_phrases = generate_phrases_from_situation(auto_situation, level)
+            st.session_state.ai_phrases = auto_phrases
+            st.session_state.phrases_gen_count += 1
+
+            st.session_state.config = {
+                "situation": auto_situation,
+                "prelearning_words": auto_phrases,
+                "total_mcq": 3,
+                "total_yes_no": 3,
+                "total_open_responses": 3,
+                "level": level,
+            }
+            st.session_state.messages = []
+            run_generation()
+
+    # ── Manual Setup ──────────────────────────────────────────────────────────
+    st.sidebar.divider()
+    st.sidebar.subheader("Manual Setup")
+
+    # Situation
     sit_mode = st.sidebar.radio(
-        "How do you want to provide the situation?",
+        "Situation",
         options=["Enter manually", "Generate with AI"],
         index=0 if st.session_state.situation_mode == "manual" else 1,
         horizontal=True,
@@ -226,7 +256,7 @@ def main():
     st.session_state.situation_mode = "manual" if sit_mode == "Enter manually" else "ai"
 
     if st.session_state.situation_mode == "manual":
-        situation = st.sidebar.text_input("Situation", key="situation_manual")
+        situation = st.sidebar.text_input("Situation text", key="situation_manual")
     else:
         topic = st.sidebar.text_input(
             "Topic / theme (e.g. 'job interview', 'hotel check-in')",
@@ -236,11 +266,7 @@ def main():
         if not topic.strip():
             st.sidebar.caption("💡 No topic entered — AI will pick a random everyday English situation.")
 
-        if st.sidebar.button(
-            "🔄 Generate Situation",
-            use_container_width=True,
-            key="gen_sit_btn",
-        ):
+        if st.sidebar.button("🔄 Generate Situation", use_container_width=True, key="gen_sit_btn"):
             with st.sidebar.status("Generating situation…", expanded=False):
                 st.session_state.ai_situation = generate_situation(topic.strip(), level)
                 st.session_state.situation_gen_count += 1
@@ -254,17 +280,15 @@ def main():
         )
         st.session_state.ai_situation = situation
 
+    # Question counts
     num_mcq = st.sidebar.number_input("Number of Multiple Choice Questions", min_value=0, step=1)
     num_yes_no = st.sidebar.number_input("Number of Yes/No Questions", min_value=0, step=1)
     num_open_responses = st.sidebar.number_input("Number of Single Response Questions", min_value=0, step=1)
 
-    st.sidebar.divider()
-
-    # ── Pre-Learning Phrases ──────────────────────────────────────────────────
-    st.sidebar.subheader("Pre-Learning Phrases")
-
+    # Pre-Learning Phrases
+    st.sidebar.markdown("**Pre-Learning Phrases**")
     phrases_mode = st.sidebar.radio(
-        "How do you want to provide phrases?",
+        "Phrases source",
         options=["Enter manually", "Generate with AI"],
         index=0 if st.session_state.phrases_mode == "manual" else 1,
         horizontal=True,
@@ -300,8 +324,6 @@ def main():
             key=f"ai_phrases_editor_{st.session_state.phrases_gen_count}",
         )
         st.session_state.ai_phrases = edited_phrases
-
-    st.sidebar.divider()
 
     final_phrases = (
         manual_phrases.strip()
