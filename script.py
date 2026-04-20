@@ -1,5 +1,4 @@
 import os
-import json
 import datetime
 import streamlit as st
 from dotenv import load_dotenv
@@ -16,10 +15,14 @@ from prompt_templates import (
     GENERATE_PHRASES_PROMPT,
     GENERATE_SITUATION_PROMPT,
 )
+from db import init_db, save_scenario, fetch_scenarios, fetch_scenario_by_id, count_scenarios, rows_to_text
 
 load_dotenv()
 
 OPENAI_API_KEY = st.secrets.get("OPENAI_API_KEY") or os.getenv("OPENAI_API_KEY")
+
+# Initialise DB once per process
+init_db()
 
 
 # ─── LLM helpers ─────────────────────────────────────────────────────────────
@@ -130,46 +133,11 @@ def init_state():
         "situation_mode": "manual",
         "ai_situation": "",
         "situation_gen_count": 0,
-        "scenario_log": [],
+        "viewing_scenario_id": None,   # int row id when browsing log
     }
     for key, val in defaults.items():
         if key not in st.session_state:
             st.session_state[key] = val
-
-
-# ─── Log helpers ─────────────────────────────────────────────────────────────
-
-def log_scenario(cfg: dict, script: str):
-    entry = {
-        "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "config": {k: v for k, v in cfg.items() if k != "prelearning_script"},
-        "prelearning_script": cfg.get("prelearning_script", ""),
-        "script": script,
-    }
-    st.session_state.scenario_log.append(entry)
-
-
-def build_log_text() -> str:
-    lines = []
-    for i, entry in enumerate(st.session_state.scenario_log, 1):
-        cfg = entry["config"]
-        lines.append("=" * 70)
-        lines.append(f"SCENARIO #{i}  —  {entry['timestamp']}")
-        lines.append("=" * 70)
-        lines.append(f"Situation : {cfg.get('situation', '')}")
-        lines.append(f"Level     : {cfg.get('level', '')}")
-        lines.append(f"Phrases   : {cfg.get('prelearning_words', '')}")
-        lines.append(f"MCQ       : {cfg.get('total_mcq', 0)}")
-        lines.append(f"Yes/No    : {cfg.get('total_yes_no', 0)}")
-        lines.append(f"Open      : {cfg.get('total_open_responses', 0)}")
-        lines.append("")
-        lines.append("── Pre-learning ──")
-        lines.append(entry.get("prelearning_script", ""))
-        lines.append("")
-        lines.append("── Script ──")
-        lines.append(entry["script"])
-        lines.append("")
-    return "\n".join(lines)
 
 
 # ─── Generation ──────────────────────────────────────────────────────────────
@@ -193,7 +161,8 @@ def run_generation():
     st.session_state.messages.append({"role": "assistant", "content": validated_script})
     st.session_state.generated = True
 
-    log_scenario(cfg, validated_script)
+    # ── persist to SQLite ──
+    save_scenario(cfg, prelearning_result, validated_script)
 
 
 # ─── Main ────────────────────────────────────────────────────────────────────
@@ -204,7 +173,7 @@ def main():
 
     st.sidebar.header("Setup")
 
-    # ── Level (one selector for everything) ──────────────────────────────────
+    # ── Level ─────────────────────────────────────────────────────────────────
     level = st.sidebar.selectbox("English Level", ["Beginner", "Intermediate", "Advanced"])
 
     # ── Quick Generate ────────────────────────────────────────────────────────
@@ -245,7 +214,6 @@ def main():
     st.sidebar.divider()
     st.sidebar.subheader("Manual Setup")
 
-    # Situation
     sit_mode = st.sidebar.radio(
         "Situation",
         options=["Enter manually", "Generate with AI"],
@@ -280,12 +248,10 @@ def main():
         )
         st.session_state.ai_situation = situation
 
-    # Question counts
     num_mcq = st.sidebar.number_input("Number of Multiple Choice Questions", min_value=0, step=1)
     num_yes_no = st.sidebar.number_input("Number of Yes/No Questions", min_value=0, step=1)
     num_open_responses = st.sidebar.number_input("Number of Single Response Questions", min_value=0, step=1)
 
-    # Pre-Learning Phrases
     st.sidebar.markdown("**Pre-Learning Phrases**")
     phrases_mode = st.sidebar.radio(
         "Phrases source",
@@ -348,37 +314,115 @@ def main():
         with st.spinner("Generating script… This may take a moment ⏳"):
             run_generation()
 
-    # ── Scenario Log ──────────────────────────────────────────────────────────
-    if st.session_state.scenario_log:
-        st.sidebar.divider()
-        st.sidebar.subheader(f"📋 Scenario Log ({len(st.session_state.scenario_log)})")
+    # ── Scenario Log (SQLite) ─────────────────────────────────────────────────
+    st.sidebar.divider()
+    total_all = count_scenarios("all")
+    total_today = count_scenarios("today")
+    st.sidebar.subheader("📋 Scenario Log")
+    st.sidebar.caption(f"Today: **{total_today}** scenario(s) · All time: **{total_all}** scenario(s)")
 
-        log_text = build_log_text()
-        st.sidebar.download_button(
-            label="⬇️ Download All Scenarios (.txt)",
-            data=log_text,
-            file_name=f"scenario_log_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt",
-            mime="text/plain",
-            use_container_width=True,
+    if total_all > 0:
+        # ── Browse list ──
+        with st.sidebar.expander("🔍 Browse & view scenarios", expanded=False):
+            browse_period = st.radio(
+                "Show",
+                ["Today", "All time"],
+                horizontal=True,
+                key="browse_period",
+            )
+            browse_rows = fetch_scenarios("today" if browse_period == "Today" else "all")
+
+            if not browse_rows:
+                st.info("No scenarios for today yet.")
+            else:
+                for row in browse_rows:
+                    label = (
+                        f"**{row['created_at']}** · {row['level']}  \n"
+                        f"_{row['situation'][:70]}{'…' if len(row['situation']) > 70 else ''}_"
+                    )
+                    col1, col2 = st.columns([4, 1])
+                    col1.markdown(label)
+                    if col2.button("👁", key=f"view_{row['id']}", help="View this scenario"):
+                        st.session_state.viewing_scenario_id = row["id"]
+                        st.rerun()
+
+        # ── Download ──
+        dl_period = st.sidebar.radio(
+            "Download period",
+            options=["Today", "All time"],
+            horizontal=True,
+            key="dl_period",
         )
+        period_key = "today" if dl_period == "Today" else "all"
+        dl_rows = fetch_scenarios(period_key)
 
-        with st.sidebar.expander("View log entries"):
-            for i, entry in enumerate(reversed(st.session_state.scenario_log), 1):
-                cfg = entry["config"]
-                st.markdown(
-                    f"**#{len(st.session_state.scenario_log) - i + 1}** · {entry['timestamp']}  \n"
-                    f"_{cfg.get('situation', '')}_ · {cfg.get('level', '')}"
-                )
+        if dl_rows:
+            export_text = rows_to_text(dl_rows)
+            date_tag = datetime.date.today().strftime("%Y-%m-%d")
+            filename = (
+                f"scenarios_today_{date_tag}.txt"
+                if period_key == "today"
+                else f"scenarios_all_{date_tag}.txt"
+            )
+            st.sidebar.download_button(
+                label=f"⬇️ Download ({len(dl_rows)} scenario{'s' if len(dl_rows) != 1 else ''})",
+                data=export_text,
+                file_name=filename,
+                mime="text/plain",
+                use_container_width=True,
+            )
+        else:
+            st.sidebar.info("No scenarios found for today yet.")
 
-    # ── Chat ──────────────────────────────────────────────────────────────────
-    for msg in st.session_state.messages:
-        with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
+    # ── Main area: scenario viewer OR chat ────────────────────────────────────
+    if st.session_state.viewing_scenario_id is not None:
+        row = fetch_scenario_by_id(st.session_state.viewing_scenario_id)
 
-    if user_input := st.chat_input("Type your response here"):
-        st.session_state.messages.append({"role": "user", "content": user_input})
-        if st.session_state.scenario:
-            update_scenario_with_user_input(user_input)
+        if row is None:
+            st.error("Scenario not found.")
+            st.session_state.viewing_scenario_id = None
+        else:
+            if st.button("← Back to generator"):
+                st.session_state.viewing_scenario_id = None
+                st.rerun()
+
+            st.markdown(f"## 📄 Scenario — {row['created_at']}")
+            col1, col2, col3 = st.columns(3)
+            col1.metric("Level", row["level"])
+            col2.metric("MCQ", row["total_mcq"])
+            col3.metric("Yes/No", row["total_yes_no"])
+
+            st.markdown("### Situation")
+            st.info(row["situation"])
+
+            st.markdown("### Pre-Learning Phrases")
+            st.caption(row["prelearning_words"])
+
+            st.markdown("### Pre-Learning Script")
+            with st.expander("Show pre-learning", expanded=False):
+                st.markdown(row["prelearning_text"])
+
+            st.markdown("### Generated Script")
+            st.markdown(row["script"])
+
+            # per-scenario download
+            single_text = rows_to_text([row])
+            st.download_button(
+                "⬇️ Download this scenario",
+                data=single_text,
+                file_name=f"scenario_{row['id']}_{row['created_at'][:10]}.txt",
+                mime="text/plain",
+            )
+    else:
+        # ── Normal chat view ──────────────────────────────────────────────────
+        for msg in st.session_state.messages:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
+
+        if user_input := st.chat_input("Type your response here"):
+            st.session_state.messages.append({"role": "user", "content": user_input})
+            if st.session_state.scenario:
+                update_scenario_with_user_input(user_input)
 
 
 if __name__ == "__main__":
