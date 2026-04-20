@@ -1,0 +1,19 @@
+# Environment
+.env
+
+# Database (local data, not for version control)
+scenarios.db
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# IDE
+.idea/
+.vscode/
